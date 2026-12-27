@@ -27,13 +27,15 @@ ON CONFLICT (keycode) DO UPDATE SET presses = presses + excluded.presses
 `
 
 func openDB(path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite3", path)
+	// A PRAGMA only applies to one connection, and database/sql keeps a pool,
+	// so foreign keys are turned on through the DSN for every connection.
+	db, err := sql.Open("sqlite3", path+"?_foreign_keys=on")
 	if err != nil {
 		return nil, err
 	}
 
-	_, err = db.Exec(schema)
-	if err != nil {
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
 		return nil, err
 	}
 	return db, nil

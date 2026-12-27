@@ -12,7 +12,9 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"os/signal"
 	"runtime"
+	"syscall"
 	"time"
 	"unsafe"
 )
@@ -35,17 +37,28 @@ func onEvent(proxy C.CGEventTapProxy, typ C.CGEventType, event C.CGEventRef, inf
 		code := C.CGEventGetIntegerValueField(event, C.kCGKeyboardEventKeycode)
 
 		counts.add(int64(code))
-		// fmt.Println("key down:", keyName(int64(code)))
 	}
 	return event
 }
 
-func runEventLoop(db *sql.DB) {
+func runEventLoop(db *sql.DB, loop C.CFRunLoopRef) {
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
 
-	for range ticker.C {
-		doWork(db)
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+
+	for {
+		select {
+		case <-ticker.C:
+			doWork(db)
+		case <-sigs:
+			// Restore the default handling, so a second ctrl+c still quits
+			// if the run loop doesn't stop.
+			signal.Stop(sigs)
+			C.CFRunLoopStop(loop)
+			return
+		}
 	}
 }
 
@@ -62,11 +75,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "open db:", err)
 		os.Exit(1)
 	}
-	go runEventLoop(db)
+	defer db.Close()
 
+	// The run loop belongs to one OS thread, so main must not move between threads.
 	runtime.LockOSThread()
-	// todo: add more comment here to explain whats going on
-	// monitor keydown and keyup
+
+	// Key-down only. Modifier keys arrive as flags-changed events and aren't counted yet.
 	mask := C.CGEventMask(1 << C.kCGEventKeyDown)
 	tap = C.CGEventTapCreate(
 		C.kCGSessionEventTap,
@@ -85,6 +99,10 @@ func main() {
 	C.CFRunLoopAddSource(C.CFRunLoopGetCurrent(), source, C.kCFRunLoopCommonModes)
 	C.CGEventTapEnable(tap, true)
 
+	go runEventLoop(db, C.CFRunLoopGetCurrent())
+
 	fmt.Println("listening, ctrl+c to stop")
 	C.CFRunLoopRun()
+
+	doWork(db)
 }
