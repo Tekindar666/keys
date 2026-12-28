@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
@@ -68,14 +69,38 @@ func doWork(db *sql.DB) {
 	}
 }
 
+func dbPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(home, "keylogs")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "counter.db"), nil
+}
+
 func main() {
-	// todo: initialize actual counter.db
-	db, err := openDB("./counter.db")
+	path, err := dbPath()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "db path:", err)
+		os.Exit(1)
+	}
+	db, err := openDB(path)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "open db:", err)
 		os.Exit(1)
 	}
 	defer db.Close()
+
+	if len(os.Args) > 1 && os.Args[1] == "view" {
+		if err := runViewer(db); err != nil {
+			fmt.Fprintln(os.Stderr, "viewer:", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	// The run loop belongs to one OS thread, so main must not move between threads.
 	runtime.LockOSThread()
@@ -91,7 +116,8 @@ func main() {
 		nil,
 	)
 	if tap == 0 {
-		fmt.Fprintln(os.Stderr, "can't create event tap: allow your terminal app in System Settings > Privacy & Security > Input Monitoring")
+		exe, _ := os.Executable()
+		fmt.Fprintf(os.Stderr, "can't create event tap: allow %s (or the terminal running it) in System Settings > Privacy & Security > Input Monitoring\n", exe)
 		os.Exit(1)
 	}
 

@@ -20,25 +20,66 @@ CREATE TABLE IF NOT EXISTS keys (
 );
 `
 
+const upsertFinger = `
+INSERT INTO fingers (id, name) VALUES (?, ?)
+ON CONFLICT (id) DO UPDATE SET name = excluded.name
+`
+
 const upsertPresses = `
-INSERT INTO keys (keycode, presses, counting_since)
-VALUES (?, ?, date('now', 'localtime'))
+INSERT INTO keys (keycode, finger_id, presses, counting_since)
+VALUES (?, ?, ?, date('now', 'localtime'))
 ON CONFLICT (keycode) DO UPDATE SET presses = presses + excluded.presses
 `
 
 func openDB(path string) (*sql.DB, error) {
 	// A PRAGMA only applies to one connection, and database/sql keeps a pool,
-	// so foreign keys are turned on through the DSN for every connection.
-	db, err := sql.Open("sqlite3", path+"?_foreign_keys=on")
+	// so settings go in the DSN to reach every connection. The busy timeout
+	// makes the viewer and recorder wait for each other instead of failing.
+	db, err := sql.Open("sqlite3", path+"?_foreign_keys=on&_busy_timeout=5000")
 	if err != nil {
 		return nil, err
 	}
 
-	if _, err := db.Exec(schema); err != nil {
+	if err := initDB(db); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return db, nil
+}
+
+// initDB makes the database match the Go code. It runs on every start, so
+// each step must be safe to repeat.
+func initDB(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(schema); err != nil {
+		return err
+	}
+
+	for f, name := range fingerNames {
+		if _, err := tx.Exec(upsertFinger, f, name); err != nil {
+			return err
+		}
+	}
+
+	if _, err := tx.Exec("UPDATE keys SET finger_id = NULL"); err != nil {
+		return err
+	}
+	for code := range keyNames {
+		f := keyFinger(code)
+		if f == unmapped {
+			continue
+		}
+		if _, err := tx.Exec("UPDATE keys SET finger_id = ? WHERE keycode = ?", f, code); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
 }
 
 func saveCounts(db *sql.DB, batch map[int64]int) error {
@@ -55,7 +96,7 @@ func saveCounts(db *sql.DB, batch map[int64]int) error {
 	defer stmt.Close()
 
 	for keycode, presses := range batch {
-		if _, err := stmt.Exec(keycode, presses); err != nil {
+		if _, err := stmt.Exec(keycode, keyFinger(keycode).dbValue(), presses); err != nil {
 			return err
 		}
 	}

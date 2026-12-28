@@ -62,6 +62,76 @@ func TestSaveCountsCountingSince(t *testing.T) {
 	}
 }
 
+func readFinger(t *testing.T, db *sql.DB, keycode int64) sql.NullInt64 {
+	t.Helper()
+	var f sql.NullInt64
+	if err := db.QueryRow("SELECT finger_id FROM keys WHERE keycode = ?", keycode).Scan(&f); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestInitDBSeedsFingers(t *testing.T) {
+	db := testDB(t)
+	if err := initDB(db); err != nil {
+		t.Fatalf("second initDB: %v", err)
+	}
+
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM fingers").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != len(fingerNames) {
+		t.Errorf("fingers rows = %d, want %d", n, len(fingerNames))
+	}
+
+	var name string
+	if err := db.QueryRow("SELECT name FROM fingers WHERE id = ?", rightThumb).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	if name != "right thumb" {
+		t.Errorf("finger %d name = %q, want %q", rightThumb, name, "right thumb")
+	}
+}
+
+func TestSaveCountsSetsFinger(t *testing.T) {
+	db := testDB(t)
+	if err := saveCounts(db, map[int64]int{0x00: 1, 0x52: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := readFinger(t, db, 0x00); !got.Valid || finger(got.Int64) != leftPinky {
+		t.Errorf("a finger = %v, want left pinky", got)
+	}
+	if got := readFinger(t, db, 0x52); got.Valid {
+		t.Errorf("keypad 0 finger = %v, want NULL", got)
+	}
+}
+
+func TestInitDBSyncsFingers(t *testing.T) {
+	db := testDB(t)
+	_, err := db.Exec(`INSERT INTO keys (keycode, finger_id, presses, counting_since) VALUES
+		(0x00, ?, 5, '2025-01-01'),
+		(0x52, ?, 5, '2025-01-01')`, rightPinky, leftThumb)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := initDB(db); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := readFinger(t, db, 0x00); finger(got.Int64) != leftPinky {
+		t.Errorf("a finger = %v, want left pinky", got)
+	}
+	if got := readFinger(t, db, 0x52); got.Valid {
+		t.Errorf("keypad 0 finger = %v, want NULL", got)
+	}
+	if got, _ := readKey(t, db, 0x00); got != 5 {
+		t.Errorf("a presses = %d, want 5 (sync must not touch counts)", got)
+	}
+}
+
 func TestForeignKeysEnforced(t *testing.T) {
 	db := testDB(t)
 	_, err := db.Exec("INSERT INTO keys (keycode, finger_id, counting_since) VALUES (0, 99, '2025-01-01')")
