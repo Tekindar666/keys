@@ -14,7 +14,10 @@ the program counts keypress frequency, relate that to a finger, and save the fre
 
 
 ## tech stack
-key counter: cgo with macos provided apis
-db: local sqlite
-'backend': go
-interface: go (tbd)
+
+| part | tech |
+| --- | --- |
+| key counter | cgo with the macOS APIs |
+| db | local SQLite |
+| backend | Go |
+| interface | Go, with Bubble Tea and Lip Gloss |
